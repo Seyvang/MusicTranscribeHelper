@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+
+# Local binaries & OS
+bin/*.exe
+bin/*.dll
+.DS_Store
+Thumbs.db
