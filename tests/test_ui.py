@@ -76,11 +76,9 @@ def test_transport_bar_controls_and_marker_selection(qtbot) -> None:
     bar.set_controls_enabled(True)
     assert bar.play_button.isEnabled()
 
-    speeds: list[float] = []
-    bar.speed_changed.connect(speeds.append)
-    bar.preset_buttons[0.50].click()
-    assert speeds[-1] == pytest.approx(0.50)
-    assert bar.speed_value_label.text() == "0.50x"
+    assert not hasattr(bar, "speed_slider")
+    assert not hasattr(bar, "preset_buttons")
+    assert not hasattr(bar, "speed_value_label")
 
     loop_states: list[bool] = []
     bar.loop_toggled.connect(loop_states.append)
@@ -166,10 +164,11 @@ def test_main_window_end_to_end_flow(qtbot, stereo_sine_wav: Path, tmp_path: Pat
     window.nudge_playhead(-0.50)
     assert window.state.playhead_sec == pytest.approx(1.00)
 
-    # Stretch failure reverts state/transport speed to engine speed
+    # Stretch failure reverts state/Speed menu speed to engine speed
     window._on_stretch_failed(0.75, "rubberband missing")
     assert window.state.speed == pytest.approx(0.50)
-    assert window.transport.speed_slider.value() == 50
+    assert window._speed_actions[0.50].isChecked()
+    assert not window._speed_actions[0.75].isChecked()
 
     window.close()
 
@@ -288,5 +287,72 @@ def test_timeline_drag_signals_and_shortcuts(qtbot, stereo_sine_wav: Path, tmp_p
     shortcut_keys["L"].activated.emit()
     assert window.state.loop_enabled
     assert (window.state.loop_start_sec, window.state.loop_end_sec) == pytest.approx((0.5, 1.5))
+
+    window.close()
+
+
+def test_speed_menu_presets_precompile_on_load_and_lazy_075(
+    qtbot, stereo_sine_wav: Path, tmp_path: Path
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    engine = AudioEngine(stream_factory=lambda **kw: FakeStream(**kw))
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    window = MainWindow(engine=engine, stretch_coordinator=coord)
+    qtbot.addWidget(window)
+
+    # Speed dropdown sits next to View; actions disabled until audio loads.
+    menu_titles = [a.text().replace("&", "") for a in window.menuBar().actions()]
+    assert menu_titles.index("View") + 1 == menu_titles.index("Speed")
+    assert [a.text() for a in window.speed_menu.actions()] == [
+        "0.25x",
+        "0.50x",
+        "0.75x",
+        "1.00x",
+    ]
+    assert all(not a.isEnabled() for a in window._speed_actions.values())
+    assert window._speed_actions[1.00].isChecked()
+
+    rates: list[float] = []
+
+    def fake_stretch(y, sr, rate):
+        rates.append(float(rate))
+        out_len = int(round(y.shape[0] / rate))
+        return np.zeros((out_len, 2), dtype=np.float32)
+
+    with patch("transcribe.audio.processor.pyrb.time_stretch", side_effect=fake_stretch):
+        assert window.open_file(stereo_sine_wav) is True
+        qtbot.waitUntil(
+            lambda: {0.25, 0.50, 1.00}.issubset(set(coord.cached_speeds)), timeout=5000
+        )
+
+        # Only 0.50/0.25 were rendered at load (1.00 aliases the source);
+        # 0.75 stays uncompiled until first selected.
+        assert set(rates) == {0.50, 0.25}
+        assert 0.75 not in coord.cached_speeds
+        assert all(a.isEnabled() for a in window._speed_actions.values())
+
+        # Cached presets switch instantly without re-rendering.
+        window.set_speed(0.50)
+        assert window.engine.speed == pytest.approx(0.50)
+        assert rates.count(0.50) == 1
+        assert window._speed_actions[0.50].isChecked()
+
+        # 0.75 compiles lazily on first use, then is cached.
+        window.set_speed(0.75)
+        qtbot.waitUntil(lambda: window.engine.speed == pytest.approx(0.75), timeout=5000)
+        assert 0.75 in rates
+        assert coord.has_cached(0.75)
+
+        # Menu action triggers the same preset switch (cache hit).
+        window._speed_actions[0.25].trigger()
+        assert window.engine.speed == pytest.approx(0.25)
+        assert window._speed_actions[0.25].isChecked()
+        assert rates.count(0.25) == 1
+
+        window._speed_actions[1.00].trigger()
+        assert window.engine.speed == pytest.approx(1.00)
 
     window.close()

@@ -9,9 +9,12 @@ import pytest
 from transcribe.state import (
     MAX_SPEED,
     MIN_SPEED,
+    PRECOMPILE_SPEEDS,
+    SPEED_PRESETS,
     AppState,
     SongMetadata,
     active_sample_to_song_time,
+    snap_speed,
     song_time_to_active_sample,
 )
 
@@ -67,8 +70,24 @@ def test_app_state_load_playhead_and_speed() -> None:
     assert state.set_speed(2.5) == pytest.approx(MAX_SPEED)
     assert state.set_speed(0.75) == pytest.approx(0.75)
 
+    # Non-preset speeds snap to the nearest preset.
+    assert state.set_speed(0.60) == pytest.approx(0.50)
+    assert state.set_speed(0.90) == pytest.approx(1.00)
+    assert state.set_speed(0.40) == pytest.approx(0.50)
+    assert state.set_speed(1.25) == pytest.approx(1.00)
+
     state.set_playing(True)
     assert state.is_playing
+
+
+def test_speed_presets_and_precompile_set() -> None:
+    assert SPEED_PRESETS == (0.25, 0.50, 0.75, 1.00)
+    assert set(PRECOMPILE_SPEEDS) == {0.25, 0.50, 1.00}
+    assert 0.75 not in PRECOMPILE_SPEEDS
+    assert MIN_SPEED == pytest.approx(0.25)
+    assert MAX_SPEED == pytest.approx(1.00)
+    assert snap_speed(0.62) == pytest.approx(0.50)
+    assert snap_speed(0.63) == pytest.approx(0.75)
 
 
 def test_app_state_loop_waypoints() -> None:

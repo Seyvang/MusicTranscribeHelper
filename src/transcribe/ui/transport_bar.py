@@ -1,4 +1,4 @@
-"""Transport bar with playback, speed slider, A/B loop controls, and marker list."""
+"""Transport bar with playback, A/B loop controls, and marker list."""
 
 from __future__ import annotations
 
@@ -10,12 +10,11 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
-from transcribe.state import DEFAULT_SPEED, MAX_SPEED, MIN_SPEED, Marker
+from transcribe.state import Marker
 
 
 def format_time(seconds: float | None) -> str:
@@ -28,11 +27,10 @@ def format_time(seconds: float | None) -> str:
 
 
 class TransportBar(QWidget):
-    """Playback, speed, loop, and marker controls for Stage 1."""
+    """Playback, loop, and marker controls for Stage 1 (speed lives in the Speed menu)."""
 
     play_pause_clicked = Signal()
     stop_clicked = Signal()
-    speed_changed = Signal(float)
     set_loop_a_clicked = Signal()
     set_loop_b_clicked = Signal()
     loop_toggled = Signal(bool)
@@ -45,7 +43,6 @@ class TransportBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._syncing_speed = False
         self._syncing_loop = False
 
         root = QVBoxLayout(self)
@@ -70,36 +67,7 @@ class TransportBar(QWidget):
         playback_row.addWidget(self.time_label)
         playback_row.addStretch(1)
 
-        # Row 2: Speed Controls
-        speed_row = QHBoxLayout()
-        speed_row.addWidget(QLabel("Speed:"))
-
-        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
-        self.speed_slider.setRange(int(round(MIN_SPEED * 100)), int(round(MAX_SPEED * 100)))
-        self.speed_slider.setValue(int(round(DEFAULT_SPEED * 100)))
-        self.speed_slider.setTickInterval(25)
-        self.speed_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.speed_slider.valueChanged.connect(self._on_slider_changed)
-        speed_row.addWidget(self.speed_slider, stretch=1)
-
-        self.speed_value_label = QLabel("1.00x")
-        self.speed_value_label.setMinimumWidth(52)
-        self.speed_value_label.setStyleSheet("font-family: monospace; font-weight: bold;")
-        speed_row.addWidget(self.speed_value_label)
-
-        self.stretch_status_label = QLabel("")
-        self.stretch_status_label.setMinimumWidth(90)
-        speed_row.addWidget(self.stretch_status_label)
-
-        self.preset_buttons: dict[float, QPushButton] = {}
-        for preset in (0.50, 0.75, 1.00, 1.25):
-            btn = QPushButton(f"{preset:.2f}x")
-            btn.setMaximumWidth(56)
-            btn.clicked.connect(lambda _checked=False, s=preset: self._select_preset(s))
-            speed_row.addWidget(btn)
-            self.preset_buttons[preset] = btn
-
-        # Row 3: A/B Loop Controls
+        # Row 2: A/B Loop Controls
         loop_row = QHBoxLayout()
         self.set_a_button = QPushButton("Set A (A)")
         self.set_a_button.clicked.connect(self.set_loop_a_clicked)
@@ -155,7 +123,6 @@ class TransportBar(QWidget):
         self.marker_list.itemSelectionChanged.connect(self._update_marker_buttons)
 
         root.addLayout(playback_row)
-        root.addLayout(speed_row)
         root.addLayout(loop_row)
         root.addLayout(marker_header)
         root.addWidget(self.marker_list)
@@ -164,7 +131,6 @@ class TransportBar(QWidget):
         for widget in (
             self.play_button,
             self.stop_button,
-            self.speed_slider,
             self.set_a_button,
             self.set_b_button,
             self.loop_toggle_button,
@@ -173,7 +139,6 @@ class TransportBar(QWidget):
             self.loop_markers_button,
             self.delete_marker_button,
             self.clear_markers_button,
-            *self.preset_buttons.values(),
         ):
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
@@ -184,7 +149,6 @@ class TransportBar(QWidget):
         for widget in (
             self.play_button,
             self.stop_button,
-            self.speed_slider,
             self.set_a_button,
             self.set_b_button,
             self.loop_toggle_button,
@@ -192,7 +156,6 @@ class TransportBar(QWidget):
             self.drop_marker_button,
             self.clear_markers_button,
             self.marker_list,
-            *self.preset_buttons.values(),
         ):
             widget.setEnabled(enabled)
         if not enabled:
@@ -206,20 +169,6 @@ class TransportBar(QWidget):
 
     def set_time(self, current_sec: float, duration_sec: float) -> None:
         self.time_label.setText(f"{format_time(current_sec)} / {format_time(duration_sec)}")
-
-    def set_speed(self, speed: float) -> None:
-        self._syncing_speed = True
-        try:
-            self.speed_slider.setValue(int(round(speed * 100)))
-            self.speed_value_label.setText(f"{speed:.2f}x")
-        finally:
-            self._syncing_speed = False
-
-    def set_stretching(self, active: bool, message: str = "") -> None:
-        if active:
-            self.stretch_status_label.setText("Stretching...")
-        else:
-            self.stretch_status_label.setText(message)
 
     def set_loop_state(
         self,
@@ -244,15 +193,6 @@ class TransportBar(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, marker.id)
             self.marker_list.addItem(item)
         self._update_marker_buttons()
-
-    def _on_slider_changed(self, value: int) -> None:
-        speed = value / 100.0
-        self.speed_value_label.setText(f"{speed:.2f}x")
-        if not self._syncing_speed:
-            self.speed_changed.emit(speed)
-
-    def _select_preset(self, speed: float) -> None:
-        self.speed_slider.setValue(int(round(speed * 100)))
 
     def _on_loop_toggled(self, checked: bool) -> None:
         if not self._syncing_loop:

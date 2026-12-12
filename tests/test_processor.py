@@ -141,3 +141,159 @@ def test_stretch_coordinator_cancel_pending(qtbot, tmp_path: Path) -> None:
         QCoreApplication.processEvents()
 
     assert ready == []
+
+
+def _sized_stretch(calls: list[float]):
+    def fake(y, sr, rate):
+        calls.append(float(rate))
+        out_len = int(round(y.shape[0] / rate))
+        return np.ones((out_len, 2), dtype=np.float32)
+
+    return fake
+
+
+def test_stretch_coordinator_precompile_caches_presets(qtbot, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    audio = np.ones((400, 2), dtype=np.float32)
+    ready: list[float] = []
+    finished: list[bool] = []
+    coord.precompile_ready.connect(lambda spd, _buf: ready.append(spd))
+    coord.precompile_finished.connect(lambda: finished.append(True))
+
+    calls: list[float] = []
+    with patch(
+        "transcribe.audio.processor.pyrb.time_stretch", side_effect=_sized_stretch(calls)
+    ):
+        coord.request_precompile(audio, 44100, (0.50, 1.00, 0.25))
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+
+    assert set(ready) == {0.50, 0.25}
+    assert finished == [True]
+    assert set(calls) == {0.50, 0.25}
+    assert set(coord.cached_speeds) == {0.25, 0.50, 1.00}
+    assert coord.cached_audio(1.00) is audio
+    assert coord.cached_audio(0.50).shape[0] == 800
+    assert coord.cached_audio(0.25).shape[0] == 1600
+
+
+def test_stretch_coordinator_cache_hit_skips_rerender(qtbot, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    audio = np.ones((400, 2), dtype=np.float32)
+    ready: list[float] = []
+    coord.stretch_ready.connect(lambda spd, _buf: ready.append(spd))
+
+    calls: list[float] = []
+    with patch(
+        "transcribe.audio.processor.pyrb.time_stretch", side_effect=_sized_stretch(calls)
+    ):
+        coord.request_stretch(audio, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+        coord.request_stretch(audio, 44100, 0.50)
+        QCoreApplication.processEvents()
+
+    assert ready == [0.50, 0.50]
+    assert calls == [0.50]
+
+
+def test_stretch_coordinator_desired_speed_joins_precompile(qtbot, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    audio = np.ones((400, 2), dtype=np.float32)
+    ready: list[float] = []
+    coord.stretch_ready.connect(lambda spd, _buf: ready.append(spd))
+
+    calls: list[float] = []
+
+    def slow_sized(y, sr, rate):
+        time.sleep(0.05)
+        return _sized_stretch(calls)(y, sr, rate)
+
+    with patch("transcribe.audio.processor.pyrb.time_stretch", side_effect=slow_sized):
+        coord.request_precompile(audio, 44100, (0.50,))
+        coord.request_stretch(audio, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+
+    assert ready == [0.50]
+    assert calls == [0.50]
+
+
+def test_stretch_coordinator_source_change_and_clear_cache(qtbot, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    audio_a = np.ones((400, 2), dtype=np.float32)
+    audio_b = np.ones((400, 2), dtype=np.float32) * 0.5
+
+    calls: list[float] = []
+    with patch(
+        "transcribe.audio.processor.pyrb.time_stretch", side_effect=_sized_stretch(calls)
+    ):
+        coord.request_stretch(audio_a, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+        assert coord.has_cached(0.50)
+
+        coord.request_stretch(audio_b, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+        assert calls == [0.50, 0.50]
+
+        coord.clear_cache()
+        assert coord.cached_speeds == ()
+        coord.request_stretch(audio_b, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+        assert calls == [0.50, 0.50, 0.50]
+
+
+def test_stretch_coordinator_precompile_failure_retries_desired(qtbot, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "rubberband.exe").write_text("stub")
+
+    coord = StretchCoordinator(bin_dir=bin_dir)
+    audio = np.ones((400, 2), dtype=np.float32)
+    ready: list[float] = []
+    failed: list[float] = []
+    pre_failed: list[float] = []
+    coord.stretch_ready.connect(lambda spd, _buf: ready.append(spd))
+    coord.stretch_failed.connect(lambda spd, _msg: failed.append(spd))
+    coord.precompile_failed.connect(lambda spd, _msg: pre_failed.append(spd))
+
+    attempts: list[float] = []
+
+    def flaky(y, sr, rate):
+        attempts.append(float(rate))
+        if len(attempts) == 1:
+            raise RuntimeError("transient rubberband failure")
+        return np.ones((int(round(y.shape[0] / rate)), 2), dtype=np.float32)
+
+    with patch("transcribe.audio.processor.pyrb.time_stretch", side_effect=flaky):
+        coord.request_precompile(audio, 44100, (0.50,))
+        coord.request_stretch(audio, 44100, 0.50)
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+        assert coord.wait_for_done(5000)
+        QCoreApplication.processEvents()
+
+    assert pre_failed == [0.50]
+    assert ready == [0.50]
+    assert failed == []
+    assert attempts == [0.50, 0.50]
+    assert coord.has_cached(0.50)
